@@ -112,7 +112,7 @@ async function startSync(){
   on(unlocked?db.collection("attempts"):db.collection("attempts").where("studentId","==",meId),s=>{rawAttempts=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>b.ts-a.ts);applyScope();refresh()});
   if(unlocked)on(db.collection("students"),s=>{students=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>(a.name||"").localeCompare(b.name||""));applyScope();refresh()});
   else on(db.doc("students/"+meId),s=>{students=s.exists?[{id:s.id,...s.data()}]:[];applyScope();refresh()});
-  on(db.doc("config/levels"),s=>{levels=s.exists?(s.data().list||[]):[];refresh()});
+  on(db.doc("config/levels"),s=>{levels=s.exists?(s.data().list||[]).map(x=>Array.isArray(x)?x:[x.u,x.l]):[];refresh()});
 }
 
 const meObj=()=>students.find(s=>s.id===meId);
@@ -130,7 +130,7 @@ function toggleLv(k,o){o?closedL.delete(k):closedL.add(k)}
 function byLevel(us){const m={};us.forEach(u=>{const l=lvl(u)||"No level";(m[l]=m[l]||[]).push(u)});return Object.keys(m).sort((a,b)=>(LV.indexOf(a)<0?99:LV.indexOf(a))-(LV.indexOf(b)<0?99:LV.indexOf(b))).map(l=>[l,m[l]])}
 const ul=u=>u+(lvl(u)?" · "+lvl(u):"");
 const lvSel=(u,sel)=>`<select data-lvl="${esc(u)}" style="width:auto;padding:4px;margin-left:6px"><option value="">Level…</option>${LV.map(l=>`<option ${l===sel?"selected":""}>${l}</option>`).join("")}</select>`;
-async function setLevel(u,l){const list=levels.filter(x=>x[0]!==u);if(l)list.push([u,l]);levels=list;try{await db.doc("config/levels").set({list})}catch(e){note("Could not save level.")}}
+async function setLevel(u,l){const list=levels.filter(x=>x[0]!==u);if(l)list.push([u,l]);levels=list;try{await db.doc("config/levels").set({list:list.map(([u,l])=>({u,l}))})}catch(e){note("Could not save level.")}}
 function render(){
   applyScope();
   $("#mS").className=mode==="S"?"on":"";$("#mT").className=mode==="T"?"on":"";
