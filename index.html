@@ -51,15 +51,27 @@ textarea{min-height:140px}
   <h1>📚 單字測驗</h1>
   <div class="row"><button id="mS" class="on">學生</button><button id="mT">老師 🔒</button></div>
 </header>
-<div id="sync" class="mut"></div>
+<div class="mut" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span id="sync"></span><span id="who"></span></div>
 <div class="seg" id="tabs"></div>
 <div id="flt" class="row" style="margin-bottom:10px"></div>
 <div id="view"></div>
 </main>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 <script>
 "use strict";
-let db=null, words=[], attempts=[], rawWords=[], rawAttempts=[], students=[], levels=[], meId=null, tf="*", delS=null, delU=null, delSS=null, mode="S", tab="quiz", unlocked=false, pinHash=null, pinLoaded=false;
-try{meId=localStorage.getItem("vt_me")}catch(e){}
+/* ====== PASTE YOUR FIREBASE CONFIG HERE (replace this whole block) ====== */
+const firebaseConfig={
+  apiKey: "AIzaSyDit2hUfx8SI1R1_ik0BnxELw8WTngHs5U",
+  authDomain: "ajapplejuicevocabquiz.firebaseapp.com",
+  projectId: "ajapplejuicevocabquiz",
+  storageBucket: "ajapplejuicevocabquiz.firebasestorage.app",
+  messagingSenderId: "724974306633",
+  appId: "1:724974306633:web:0726825e127aa6ca648698"
+};
+/* ======================================================================= */
+let db=null, words=[], attempts=[], rawWords=[], rawAttempts=[], students=[], levels=[], meId=null, tf="*", delS=null, delU=null, delSS=null, mode="S", tab="quiz", unlocked=false, auth=null, user=null, authReady=false, rosterOk=true, unsubs=[];
 let Q=null, editId=null, delId=null; // quiz state, word being edited/deleted
 const note=m=>{const s=document.querySelector("#sync");if(s)s.textContent=m};
 const S_TABS=[["quiz","測驗"],["hist","歷史紀錄"],["rev","錯題複習"]];
@@ -72,16 +84,33 @@ const units=()=>[...new Set(words.map(w=>w.unit))].sort((a,b)=>lvI(a)-lvI(b)||a.
 const wrongBy=id=>attempts.filter(a=>a.wordId===id&&!a.correct);
 const sha=async s=>[...new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode("vt:"+s)))].map(b=>b.toString(16).padStart(2,"0")).join("");
 
+const sidOf=e=>e.toLowerCase().replace("@","_at_").replace(/\./g,"_dot_").replace(/\+/g,"_plus_");
 async function init(){
-  try{db=await claude.use("db")}catch(e){db=null}
-  if(!db){$("#sync").textContent="⚠️ Shared storage unavailable. Open the published link while signed in.";render();return}
-  const err=e=>{$("#sync").textContent="⚠️ Sync error: "+(e&&e.code||"unknown")};
-  db.collection("words").onSnapshot(s=>{rawWords=s.docs.map(d=>({id:d.id,...d.data()}));applyScope();refresh()},err);
-  db.collection("attempts").onSnapshot(s=>{rawAttempts=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>b.ts-a.ts);applyScope();refresh()},err);
-  db.collection("students").onSnapshot(s=>{students=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>(a.name||"").localeCompare(b.name||""));applyScope();refresh()},err);
-  db.doc("config/levels").onSnapshot(s=>{levels=s.exists?(s.data().list||[]):[];refresh()},err);
-  db.doc("config/pin").onSnapshot(s=>{pinHash=s.exists?s.data().hash:null;pinLoaded=true;refresh()},err);
+  try{firebase.initializeApp(firebaseConfig);db=firebase.firestore();auth=firebase.auth()}catch(e){db=null}
+  if(!db){$("#sync").textContent="⚠️ Firebase is not configured.";render();return}
+  auth.onAuthStateChanged(async u=>{
+    unsubs.forEach(f=>f());unsubs=[];
+    user=u;unlocked=false;meId=null;rawWords=[];rawAttempts=[];students=[];levels=[];rosterOk=true;
+    if(u){
+      meId=sidOf(u.email||"");
+      try{await db.collection("students").limit(1).get();unlocked=true}catch(e){unlocked=false}
+      await startSync();
+    }
+    authReady=true;render();
+  });
   render();
+}
+async function startSync(){
+  const err=e=>{$("#sync").textContent="⚠️ Sync error: "+(e&&e.code||"unknown")};
+  const on=(q,f)=>unsubs.push(q.onSnapshot(f,err));
+  if(!unlocked){
+    try{const d=await db.doc("students/"+meId).get();if(!d.exists){rosterOk=false;return}}catch(e){err(e);return}
+  }
+  on(db.collection("words"),s=>{rawWords=s.docs.map(d=>({id:d.id,...d.data()}));applyScope();refresh()});
+  on(unlocked?db.collection("attempts"):db.collection("attempts").where("studentId","==",meId),s=>{rawAttempts=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>b.ts-a.ts);applyScope();refresh()});
+  if(unlocked)on(db.collection("students"),s=>{students=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>(a.name||"").localeCompare(b.name||""));applyScope();refresh()});
+  else on(db.doc("students/"+meId),s=>{students=s.exists?[{id:s.id,...s.data()}]:[];applyScope();refresh()});
+  on(db.doc("config/levels"),s=>{levels=s.exists?(s.data().list||[]):[];refresh()});
 }
 
 const meObj=()=>students.find(s=>s.id===meId);
@@ -100,7 +129,6 @@ function byLevel(us){const m={};us.forEach(u=>{const l=lvl(u)||"No level";(m[l]=
 const ul=u=>u+(lvl(u)?" · "+lvl(u):"");
 const lvSel=(u,sel)=>`<select data-lvl="${esc(u)}" style="width:auto;padding:4px;margin-left:6px"><option value="">Level…</option>${LV.map(l=>`<option ${l===sel?"selected":""}>${l}</option>`).join("")}</select>`;
 async function setLevel(u,l){const list=levels.filter(x=>x[0]!==u);if(l)list.push([u,l]);levels=list;try{await db.doc("config/levels").set({list})}catch(e){note("Could not save level.")}}
-async function pinTaken(p,exceptId){const h=await sha(p);return{h,taken:students.some(s=>s.pinHash===h&&s.id!==exceptId)}}
 function render(){
   applyScope();
   $("#mS").className=mode==="S"?"on":"";$("#mT").className=mode==="T"?"on":"";
@@ -108,9 +136,11 @@ function render(){
   if(!tabs.some(t=>t[0]===tab))tab=tabs[0][0];
   $("#tabs").innerHTML=(mode==="T"&&!unlocked)?"":tabs.map(([k,l])=>`<button data-t="${k}" class="${k===tab?"on":""}">${l}${k==="dis"?pendBadge():""}</button>`).join("");
   $("#tabs").querySelectorAll("button").forEach(b=>b.onclick=()=>{tab=b.dataset.t;render()});
+  $("#who").innerHTML=user?`${esc(user.email)} <button class="sm" id="so">登出 / Sign out</button>`:"";
+  if(user)$("#so").onclick=()=>{Q=null;auth.signOut()};
   const v=$("#view"),fl=$("#flt");fl.innerHTML="";
   if(mode==="S"&&!meObj()){$("#tabs").innerHTML="";loginView(v);return}
-  if(mode==="S"){fl.innerHTML=`<span class="mut">已登入：<b>${esc(meObj().name)}</b></span><button class="sm" id="lo">登出</button>`;$("#lo").onclick=()=>{meId=null;try{localStorage.removeItem("vt_me")}catch(e){}Q=null;render()}}
+  if(mode==="S"){fl.innerHTML=`<span class="mut">已登入：<b>${esc(meObj().name)}</b></span>`}
   if(mode==="T"&&unlocked&&["ana","mis","dis"].includes(tab)&&students.length){fl.innerHTML=`<select id="tf" style="max-width:260px"><option value="*">All students</option>${students.map(s=>`<option value="${s.id}" ${tf===s.id?"selected":""}>${esc(s.name)}</option>`).join("")}<option value="_" ${tf==="_"?"selected":""}>Unassigned (older answers)</option></select>`;$("#tf").onchange=e=>{tf=e.target.value;render()}}
   if(mode==="T"&&!unlocked){pinView(v);return}
   ({quiz:quizView,hist:histView,rev:revView,stu:stuView,add:addView,ana:anaView,mis:misView,dis:disView})[tab](v);
@@ -128,53 +158,39 @@ function refresh(){ // live update without wiping forms/quiz
 $("#mS").onclick=()=>{mode="S";tab="quiz";render()};
 $("#mT").onclick=()=>{mode="T";tab="add";render()};
 
-/* PIN */
-function pinView(v){
-  if(!pinLoaded&&db){v.innerHTML='<p class="mut">Loading…</p>';return}
-  const first=!pinHash;
-  v.innerHTML=`<div class="card"><h2 style="margin-top:0">${first?"Set a teacher PIN":"Enter teacher PIN"}</h2>
-  <p class="mut">${first?"Choose a PIN (4+ characters). Set this before sharing the link with your student.":"Teacher tools are locked."}</p>
-  <div class="row"><input id="pin" type="password" inputmode="numeric" placeholder="PIN" autocomplete="off"><button class="pri" id="pgo">${first?"Set PIN":"Unlock"}</button></div><p id="perr" class="no"></p></div>`;
-  const go=async()=>{
-    const p=$("#pin").value;
-    if(p.length<4){$("#perr").textContent="PIN must be at least 4 characters.";return}
-    const h=await sha(p);
-    if(first){try{await db.doc("config/pin").set({hash:h});pinHash=h;unlocked=true;render()}catch(e){$("#perr").textContent="Could not save PIN."}}
-    else if(h===pinHash){unlocked=true;render()}else $("#perr").textContent="Incorrect PIN."
-  };
-  $("#pgo").onclick=go;$("#pin").onkeydown=e=>{if(e.key==="Enter")go()};
+/* SIGN-IN */
+function signIn(){auth.signInWithPopup(new firebase.auth.GoogleAuthProvider()).catch(e=>{if(e.code!=="auth/popup-closed-by-user")note("Sign-in failed: "+e.code)})}
+const gBtn='<button class="pri" id="gin">使用 Google 登入 / Sign in with Google</button>';
+function pinView(v){ // teacher gate
+  if(!authReady){v.innerHTML='<p class="mut">Loading…</p>';return}
+  if(!user){v.innerHTML=`<div class="card"><h2 style="margin-top:0">老師登入</h2><p class="mut">Teacher tools are locked.</p>${gBtn}</div>`;$("#gin").onclick=signIn;return}
+  v.innerHTML=`<div class="card"><h2 style="margin-top:0">老師專用</h2><p class="mut">${esc(user.email)} is not the teacher account. Sign out and use the teacher's Google account.</p></div>`;
 }
-
-/* STUDENT: login */
 function loginView(v){
-  v.innerHTML=`<div class="card"><h2 style="margin-top:0">學生登入</h2><div class="row"><input id="spin" type="password" inputmode="numeric" placeholder="請輸入你的 PIN 碼" autocomplete="off"><button class="pri" id="sgo">登入</button></div><p id="serr" class="no"></p></div>`;
-  const go=async()=>{const h=await sha($("#spin").value);const s=students.find(x=>x.pinHash===h);if(!s){$("#serr").textContent="PIN 碼不正確。";return}meId=s.id;try{localStorage.setItem("vt_me",meId)}catch(e){}Q=null;tab="quiz";render()};
-  $("#sgo").onclick=go;$("#spin").onkeydown=e=>{if(e.key==="Enter")go()};
+  if(!authReady){v.innerHTML='<p class="mut">Loading…</p>';return}
+  if(!user){v.innerHTML=`<div class="card"><h2 style="margin-top:0">學生登入</h2><p class="mut">請使用老師登記的 Google 帳號登入。</p>${gBtn}</div>`;$("#gin").onclick=signIn;return}
+  if(unlocked){v.innerHTML='<div class="card"><p class="mut">目前以老師身分登入，請切換到「老師」。<br>Signed in as teacher. Switch to Teacher mode.</p></div>';return}
+  if(!rosterOk){v.innerHTML=`<div class="card"><h2 style="margin-top:0">找不到帳號</h2><p class="mut">${esc(user.email)} 不在名單中。請把你的 Google 電子郵件告訴老師，或換一個帳號登入。</p></div>`;return}
+  v.innerHTML='<p class="mut">Loading…</p>';
 }
 /* TEACHER: students */
 function stuList(){
   const us=units();
-  return students.length?students.map(s=>{const a=rawAttempts.filter(x=>x.studentId===s.id),c=a.filter(x=>x.correct).length;return `<div class="card"><div class="row" style="justify-content:space-between"><b>${esc(s.name)}</b><span class="mut">${a.length} answers · ${pct(c,a.length)}%</span></div><div class="mut" style="margin-top:6px">Assigned units</div><div>${us.length?byLevel(us).map(([l,g])=>`<details ${closedL.has("s"+s.id+l)?"":"open"} ontoggle="toggleLv('s${s.id}${l}',this.open)"><summary class="lvh">${esc(l)}</summary><div class="row">${g.map(u=>`<label><input type="checkbox" style="width:auto" data-un="${s.id}" value="${esc(u)}" ${(s.units||[]).includes(u)?"checked":""}> ${esc(ul(u))}</label>`).join("")}</div></details>`).join(""):'<span class="mut">Add vocabulary first.</span>'}</div>${us.some(u=>lvl(u))?`<div class="row" style="margin-top:10px"><span class="mut">By level:</span><select id="lv-${s.id}" style="width:auto"><option value="">Choose level…</option>${[...new Set(us.map(u=>lvl(u)).filter(Boolean))].sort().map(l=>`<option>${l}</option>`).join("")}</select><button class="sm" data-lvadd="${s.id}">Assign all</button><button class="sm" data-lvrm="${s.id}">Unassign all</button></div>`:""}<div class="row" style="margin-top:10px"><input type="text" inputmode="numeric" id="np-${s.id}" value="${esc(s.pin||"")}" placeholder="${s.pin?"":"Set a PIN"}" aria-label="PIN" style="max-width:160px"><button class="sm" data-setpin="${s.id}">Save PIN</button><span style="flex:1"></span>${delS===s.id?`<button class="sm" data-snodel="1">Cancel</button><button class="sm bad" data-syes="${s.id}">Confirm delete</button>`:`<button class="sm bad" data-sdel="${s.id}">Delete student</button>`}</div></div>`}).join(""):'<p class="mut">No students yet.</p>';
+  return students.length?students.map(s=>{const a=rawAttempts.filter(x=>x.studentId===s.id),c=a.filter(x=>x.correct).length;return `<div class="card"><div class="row" style="justify-content:space-between"><b>${esc(s.name)}</b><span class="mut">${a.length} answers · ${pct(c,a.length)}%</span></div><div class="mut" style="margin-top:6px">Assigned units</div><div>${us.length?byLevel(us).map(([l,g])=>`<details ${closedL.has("s"+s.id+l)?"":"open"} ontoggle="toggleLv('s${s.id}${l}',this.open)"><summary class="lvh">${esc(l)}</summary><div class="row">${g.map(u=>`<label><input type="checkbox" style="width:auto" data-un="${s.id}" value="${esc(u)}" ${(s.units||[]).includes(u)?"checked":""}> ${esc(ul(u))}</label>`).join("")}</div></details>`).join(""):'<span class="mut">Add vocabulary first.</span>'}</div>${us.some(u=>lvl(u))?`<div class="row" style="margin-top:10px"><span class="mut">By level:</span><select id="lv-${s.id}" style="width:auto"><option value="">Choose level…</option>${[...new Set(us.map(u=>lvl(u)).filter(Boolean))].sort().map(l=>`<option>${l}</option>`).join("")}</select><button class="sm" data-lvadd="${s.id}">Assign all</button><button class="sm" data-lvrm="${s.id}">Unassign all</button></div>`:""}<div class="row" style="margin-top:10px"><span class="mut">${esc(s.email||"(no email)")}</span><span style="flex:1"></span>${delS===s.id?`<button class="sm" data-snodel="1">Cancel</button><button class="sm bad" data-syes="${s.id}">Confirm delete</button>`:`<button class="sm bad" data-sdel="${s.id}">Delete student</button>`}</div></div>`}).join(""):'<p class="mut">No students yet.</p>';
 }
 function stuView(v){
-  v.innerHTML=`<div class="card"><h2 style="margin-top:0">Add student</h2><div class="row"><input id="sn" placeholder="Name"><input id="sp" type="password" inputmode="numeric" placeholder="PIN (4+ characters)" style="max-width:200px"><button class="pri" id="sadd">Add</button></div><p id="smsg" class="mut"></p></div><h2>Students</h2><div id="sl">${stuList()}</div>`;
+  v.innerHTML=`<div class="card"><h2 style="margin-top:0">Add student</h2><div class="row"><input id="sn" placeholder="Name"><input id="sp" type="email" placeholder="Student Google email" style="max-width:260px"><button class="pri" id="sadd">Add</button></div><p id="smsg" class="mut"></p></div><h2>Students</h2><div id="sl">${stuList()}</div>`;
   const msg=t=>{const m=$("#smsg");if(m)m.textContent=t},rl=()=>{const el=$("#sl");if(el)el.innerHTML=stuList()};
   $("#sadd").onclick=async()=>{
-    const name=$("#sn").value.trim(),p=$("#sp").value;
+    const name=$("#sn").value.trim(),em=$("#sp").value.trim().toLowerCase();
     if(!name){msg("Enter a name.");return}
-    if(p.length<4){msg("PIN must be at least 4 characters.");return}
-    const r=await pinTaken(p);if(r.taken){msg("That PIN is already used by another student.");return}
-    try{await db.collection("students").add({name,pinHash:r.h,pin:p,units:[],ts:Date.now()});$("#sn").value="";$("#sp").value="";msg(`Added ${name}.`)}catch(e){msg("Could not add student.")}
+    if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)){msg("Enter a valid Google email.");return}
+    const id=sidOf(em);if(students.some(x=>x.id===id)){msg("That email is already on the roster.");return}
+    try{await db.doc("students/"+id).set({name,email:em,units:[],ts:Date.now()});$("#sn").value="";$("#sp").value="";msg(`Added ${name}.`)}catch(e){msg("Could not add student.")}
   };
   v.onclick=async e=>{
     const t=e.target.dataset||{};
-    if(t.setpin){
-      const p=document.getElementById("np-"+t.setpin).value;
-      if(p.length<4){msg("PIN must be at least 4 characters.");return}
-      const r=await pinTaken(p,t.setpin);if(r.taken){msg("That PIN is already used by another student.");return}
-      try{await db.doc("students/"+t.setpin).update({pinHash:r.h,pin:p});msg("PIN updated.")}catch(x){msg("Could not update PIN.")}
-    }
-    else if(t.sdel){delS=t.sdel;rl()}
+    if(t.sdel){delS=t.sdel;rl()}
     else if(t.snodel){delS=null;rl()}
     else if(t.syes){try{await db.doc("students/"+t.syes).delete();delS=null}catch(x){msg("Delete failed.")}rl()}
     else if(t.lvadd||t.lvrm){
