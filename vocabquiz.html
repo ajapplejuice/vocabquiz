@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Vocabulary Test</title>
+<style>
+:root{--bg:#faf9f6;--fg:#1f1e1b;--mut:#6b6a64;--card:#fff;--bd:#e2e0d9;--ac:#3b5bdb;--ok:#2b8a3e;--bad:#c92a2a;--okbg:#e6f4ea;--badbg:#fdeaea;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#1b1b19;--fg:#ecebe6;--mut:#a09f98;--card:#252523;--bd:#3a3a36;--ac:#8ea2ff;--ok:#69db7c;--bad:#ff8787;--okbg:#1f3326;--badbg:#3a2222}}
+:root[data-theme="dark"]{--bg:#1b1b19;--fg:#ecebe6;--mut:#a09f98;--card:#252523;--bd:#3a3a36;--ac:#8ea2ff;--ok:#69db7c;--bad:#ff8787;--okbg:#1f3326;--badbg:#3a2222}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,"Segoe UI","Noto Sans TC",sans-serif}
+main{max-width:760px;margin:0 auto;padding:16px}
+h1{font-size:20px;margin:0}
+h2{font-size:17px;margin:20px 0 8px}
+header{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.seg{display:flex;gap:4px;flex-wrap:wrap;margin:8px 0 16px}
+button,.btn{font:inherit;border:1px solid var(--bd);background:var(--card);color:var(--fg);padding:8px 14px;border-radius:8px;cursor:pointer}
+button:hover{border-color:var(--ac)}
+button.on{background:var(--ac);color:#fff;border-color:var(--ac)}
+button.pri{background:var(--ac);color:#fff;border-color:var(--ac)}
+button.sm{padding:4px 10px;font-size:14px}
+button.bad{color:var(--bad)}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:16px;margin-bottom:12px}
+input,select,textarea{font:inherit;width:100%;padding:10px;border:1px solid var(--bd);border-radius:8px;background:var(--bg);color:var(--fg)}
+textarea{min-height:140px}
+.big{font-size:30px;font-weight:600;margin:4px 0}
+.tag{display:inline-block;font-size:13px;padding:1px 8px;border-radius:99px;border:1px solid var(--bd);color:var(--mut)}
+.mut{color:var(--mut);font-size:14px}
+.res{padding:12px;border-radius:8px;margin-top:12px}
+.res.ok{background:var(--okbg);color:var(--ok)}
+.res.no{background:var(--badbg);color:var(--bad)}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.row>input{flex:1;min-width:140px}
+.bar{height:8px;background:var(--bd);border-radius:4px;overflow:hidden;min-width:80px;flex:1}
+.bar>i{display:block;height:100%;background:var(--ok)}
+.li{display:flex;justify-content:space-between;gap:8px;padding:8px 0;border-bottom:1px solid var(--bd);align-items:center}
+.li:last-child{border:0}
+.zh{font-size:18px}
+.ok{color:var(--ok)}.no{color:var(--bad)}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px}
+.stat{text-align:center}.stat b{font-size:24px;display:block}
+.sc{overflow-x:auto}
+.lvh{cursor:pointer;font-weight:600;margin:12px 0 6px}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>📚 單字測驗</h1>
+  <div class="row"><button id="mS" class="on">學生</button><button id="mT">老師 🔒</button></div>
+</header>
+<div id="sync" class="mut"></div>
+<div class="seg" id="tabs"></div>
+<div id="flt" class="row" style="margin-bottom:10px"></div>
+<div id="view"></div>
+</main>
+<script>
+"use strict";
+let db=null, words=[], attempts=[], rawWords=[], rawAttempts=[], students=[], levels=[], meId=null, tf="*", delS=null, delU=null, delSS=null, mode="S", tab="quiz", unlocked=false, pinHash=null, pinLoaded=false;
+try{meId=localStorage.getItem("vt_me")}catch(e){}
+let Q=null, editId=null, delId=null; // quiz state, word being edited/deleted
+const note=m=>{const s=document.querySelector("#sync");if(s)s.textContent=m};
+const S_TABS=[["quiz","測驗"],["hist","歷史紀錄"],["rev","錯題複習"]];
+const T_TABS=[["stu","Students"],["add","Add words"],["ana","Unit analysis"],["mis","Mistake database"],["dis","Disputes"]];
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const norm=s=>String(s).normalize("NFC").replace(/[\s，,。.、；;]/g,"");
+const pct=(a,b)=>b?Math.round(a/b*100):0;
+const units=()=>[...new Set(words.map(w=>w.unit))].sort((a,b)=>lvI(a)-lvI(b)||a.localeCompare(b,undefined,{numeric:true}));
+const wrongBy=id=>attempts.filter(a=>a.wordId===id&&!a.correct);
+const sha=async s=>[...new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode("vt:"+s)))].map(b=>b.toString(16).padStart(2,"0")).join("");
+
+async function init(){
+  try{db=await claude.use("db")}catch(e){db=null}
+  if(!db){$("#sync").textContent="⚠️ Shared storage unavailable. Open the published link while signed in.";render();return}
+  const err=e=>{$("#sync").textContent="⚠️ Sync error: "+(e&&e.code||"unknown")};
+  db.collection("words").onSnapshot(s=>{rawWords=s.docs.map(d=>({id:d.id,...d.data()}));applyScope();refresh()},err);
+  db.collection("attempts").onSnapshot(s=>{rawAttempts=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>b.ts-a.ts);applyScope();refresh()},err);
+  db.collection("students").onSnapshot(s=>{students=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>(a.name||"").localeCompare(b.name||""));applyScope();refresh()},err);
+  db.doc("config/levels").onSnapshot(s=>{levels=s.exists?(s.data().list||[]):[];refresh()},err);
+  db.doc("config/pin").onSnapshot(s=>{pinHash=s.exists?s.data().hash:null;pinLoaded=true;refresh()},err);
+  render();
+}
+
+const meObj=()=>students.find(s=>s.id===meId);
+const sn=id=>(students.find(s=>s.id===id)||{}).name||"Unassigned";
+function applyScope(){
+  const m=meObj();
+  if(mode==="S"){words=m?rawWords.filter(w=>(m.units||[]).includes(w.unit)):[];attempts=m?rawAttempts.filter(a=>a.studentId===m.id):[]}
+  else{words=rawWords;attempts=tf==="*"?rawAttempts:rawAttempts.filter(a=>(a.studentId||"_")===tf)}
+}
+const LV=["CEFR-A1","CEFR-A2","CEFR-B1","CEFR-B2","CEFR-C1","CEFR-C2"];
+const lvl=u=>(levels.find(x=>x[0]===u)||[])[1]||"";
+const lvI=u=>{const i=LV.indexOf(lvl(u));return i<0?99:i};
+const closedL=new Set();
+function toggleLv(k,o){o?closedL.delete(k):closedL.add(k)}
+function byLevel(us){const m={};us.forEach(u=>{const l=lvl(u)||"No level";(m[l]=m[l]||[]).push(u)});return Object.keys(m).sort((a,b)=>(LV.indexOf(a)<0?99:LV.indexOf(a))-(LV.indexOf(b)<0?99:LV.indexOf(b))).map(l=>[l,m[l]])}
+const ul=u=>u+(lvl(u)?" · "+lvl(u):"");
+const lvSel=(u,sel)=>`<select data-lvl="${esc(u)}" style="width:auto;padding:4px;margin-left:6px"><option value="">Level…</option>${LV.map(l=>`<option ${l===sel?"selected":""}>${l}</option>`).join("")}</select>`;
+async function setLevel(u,l){const list=levels.filter(x=>x[0]!==u);if(l)list.push([u,l]);levels=list;try{await db.doc("config/levels").set({list})}catch(e){note("Could not save level.")}}
+async function pinTaken(p,exceptId){const h=await sha(p);return{h,taken:students.some(s=>s.pinHash===h&&s.id!==exceptId)}}
+function render(){
+  applyScope();
+  $("#mS").className=mode==="S"?"on":"";$("#mT").className=mode==="T"?"on":"";
+  const tabs=mode==="S"?S_TABS:T_TABS;
+  if(!tabs.some(t=>t[0]===tab))tab=tabs[0][0];
+  $("#tabs").innerHTML=(mode==="T"&&!unlocked)?"":tabs.map(([k,l])=>`<button data-t="${k}" class="${k===tab?"on":""}">${l}${k==="dis"?pendBadge():""}</button>`).join("");
+  $("#tabs").querySelectorAll("button").forEach(b=>b.onclick=()=>{tab=b.dataset.t;render()});
+  const v=$("#view"),fl=$("#flt");fl.innerHTML="";
+  if(mode==="S"&&!meObj()){$("#tabs").innerHTML="";loginView(v);return}
+  if(mode==="S"){fl.innerHTML=`<span class="mut">已登入：<b>${esc(meObj().name)}</b></span><button class="sm" id="lo">登出</button>`;$("#lo").onclick=()=>{meId=null;try{localStorage.removeItem("vt_me")}catch(e){}Q=null;render()}}
+  if(mode==="T"&&unlocked&&["ana","mis","dis"].includes(tab)&&students.length){fl.innerHTML=`<select id="tf" style="max-width:260px"><option value="*">All students</option>${students.map(s=>`<option value="${s.id}" ${tf===s.id?"selected":""}>${esc(s.name)}</option>`).join("")}<option value="_" ${tf==="_"?"selected":""}>Unassigned (older answers)</option></select>`;$("#tf").onchange=e=>{tf=e.target.value;render()}}
+  if(mode==="T"&&!unlocked){pinView(v);return}
+  ({quiz:quizView,hist:histView,rev:revView,stu:stuView,add:addView,ana:anaView,mis:misView,dis:disView})[tab](v);
+}
+function pendBadge(){const n=rawAttempts.filter(a=>a.dispute==="pending").length;return n?` (${n})`:""}
+function refresh(){ // live update without wiping forms/quiz
+  if(mode==="T"&&!unlocked)return;
+  if(tab==="quiz"&&Q&&Q.phase==="quiz")return;
+  if(tab==="stu"){const el=$("#sl");if(el)el.innerHTML=stuList();return}
+  if(tab==="add"){const el=$("#wl");if(el)el.innerHTML=wordList();return}
+  const t=$("#tabs");if(mode==="T")t.querySelectorAll("button").forEach(b=>{if(b.dataset.t==="dis")b.textContent="Disputes"+pendBadge()});
+  render();
+}
+
+$("#mS").onclick=()=>{mode="S";tab="quiz";render()};
+$("#mT").onclick=()=>{mode="T";tab="add";render()};
+
+/* PIN */
+function pinView(v){
+  if(!pinLoaded&&db){v.innerHTML='<p class="mut">Loading…</p>';return}
+  const first=!pinHash;
+  v.innerHTML=`<div class="card"><h2 style="margin-top:0">${first?"Set a teacher PIN":"Enter teacher PIN"}</h2>
+  <p class="mut">${first?"Choose a PIN (4+ characters). Set this before sharing the link with your student.":"Teacher tools are locked."}</p>
+  <div class="row"><input id="pin" type="password" inputmode="numeric" placeholder="PIN" autocomplete="off"><button class="pri" id="pgo">${first?"Set PIN":"Unlock"}</button></div><p id="perr" class="no"></p></div>`;
+  const go=async()=>{
+    const p=$("#pin").value;
+    if(p.length<4){$("#perr").textContent="PIN must be at least 4 characters.";return}
+    const h=await sha(p);
+    if(first){try{await db.doc("config/pin").set({hash:h});pinHash=h;unlocked=true;render()}catch(e){$("#perr").textContent="Could not save PIN."}}
+    else if(h===pinHash){unlocked=true;render()}else $("#perr").textContent="Incorrect PIN."
+  };
+  $("#pgo").onclick=go;$("#pin").onkeydown=e=>{if(e.key==="Enter")go()};
+}
+
+/* STUDENT: login */
+function loginView(v){
+  v.innerHTML=`<div class="card"><h2 style="margin-top:0">學生登入</h2><div class="row"><input id="spin" type="password" inputmode="numeric" placeholder="請輸入你的 PIN 碼" autocomplete="off"><button class="pri" id="sgo">登入</button></div><p id="serr" class="no"></p></div>`;
+  const go=async()=>{const h=await sha($("#spin").value);const s=students.find(x=>x.pinHash===h);if(!s){$("#serr").textContent="PIN 碼不正確。";return}meId=s.id;try{localStorage.setItem("vt_me",meId)}catch(e){}Q=null;tab="quiz";render()};
+  $("#sgo").onclick=go;$("#spin").onkeydown=e=>{if(e.key==="Enter")go()};
+}
+/* TEACHER: students */
+function stuList(){
+  const us=units();
+  return students.length?students.map(s=>{const a=rawAttempts.filter(x=>x.studentId===s.id),c=a.filter(x=>x.correct).length;return `<div class="card"><div class="row" style="justify-content:space-between"><b>${esc(s.name)}</b><span class="mut">${a.length} answers · ${pct(c,a.length)}%</span></div><div class="mut" style="margin-top:6px">Assigned units</div><div>${us.length?byLevel(us).map(([l,g])=>`<details ${closedL.has("s"+s.id+l)?"":"open"} ontoggle="toggleLv('s${s.id}${l}',this.open)"><summary class="lvh">${esc(l)}</summary><div class="row">${g.map(u=>`<label><input type="checkbox" style="width:auto" data-un="${s.id}" value="${esc(u)}" ${(s.units||[]).includes(u)?"checked":""}> ${esc(ul(u))}</label>`).join("")}</div></details>`).join(""):'<span class="mut">Add vocabulary first.</span>'}</div>${us.some(u=>lvl(u))?`<div class="row" style="margin-top:10px"><span class="mut">By level:</span><select id="lv-${s.id}" style="width:auto"><option value="">Choose level…</option>${[...new Set(us.map(u=>lvl(u)).filter(Boolean))].sort().map(l=>`<option>${l}</option>`).join("")}</select><button class="sm" data-lvadd="${s.id}">Assign all</button><button class="sm" data-lvrm="${s.id}">Unassign all</button></div>`:""}<div class="row" style="margin-top:10px"><input type="text" inputmode="numeric" id="np-${s.id}" value="${esc(s.pin||"")}" placeholder="${s.pin?"":"Set a PIN"}" aria-label="PIN" style="max-width:160px"><button class="sm" data-setpin="${s.id}">Save PIN</button><span style="flex:1"></span>${delS===s.id?`<button class="sm" data-snodel="1">Cancel</button><button class="sm bad" data-syes="${s.id}">Confirm delete</button>`:`<button class="sm bad" data-sdel="${s.id}">Delete student</button>`}</div></div>`}).join(""):'<p class="mut">No students yet.</p>';
+}
+function stuView(v){
+  v.innerHTML=`<div class="card"><h2 style="margin-top:0">Add student</h2><div class="row"><input id="sn" placeholder="Name"><input id="sp" type="password" inputmode="numeric" placeholder="PIN (4+ characters)" style="max-width:200px"><button class="pri" id="sadd">Add</button></div><p id="smsg" class="mut"></p></div><h2>Students</h2><div id="sl">${stuList()}</div>`;
+  const msg=t=>{const m=$("#smsg");if(m)m.textContent=t},rl=()=>{const el=$("#sl");if(el)el.innerHTML=stuList()};
+  $("#sadd").onclick=async()=>{
+    const name=$("#sn").value.trim(),p=$("#sp").value;
+    if(!name){msg("Enter a name.");return}
+    if(p.length<4){msg("PIN must be at least 4 characters.");return}
+    const r=await pinTaken(p);if(r.taken){msg("That PIN is already used by another student.");return}
+    try{await db.collection("students").add({name,pinHash:r.h,pin:p,units:[],ts:Date.now()});$("#sn").value="";$("#sp").value="";msg(`Added ${name}.`)}catch(e){msg("Could not add student.")}
+  };
+  v.onclick=async e=>{
+    const t=e.target.dataset||{};
+    if(t.setpin){
+      const p=document.getElementById("np-"+t.setpin).value;
+      if(p.length<4){msg("PIN must be at least 4 characters.");return}
+      const r=await pinTaken(p,t.setpin);if(r.taken){msg("That PIN is already used by another student.");return}
+      try{await db.doc("students/"+t.setpin).update({pinHash:r.h,pin:p});msg("PIN updated.")}catch(x){msg("Could not update PIN.")}
+    }
+    else if(t.sdel){delS=t.sdel;rl()}
+    else if(t.snodel){delS=null;rl()}
+    else if(t.syes){try{await db.doc("students/"+t.syes).delete();delS=null}catch(x){msg("Delete failed.")}rl()}
+    else if(t.lvadd||t.lvrm){
+      const id=t.lvadd||t.lvrm,l=document.getElementById("lv-"+id).value,s=students.find(x=>x.id===id);
+      if(!l){msg("Choose a level first.");return}
+      const lu=units().filter(u=>lvl(u)===l),set=new Set(s.units||[]);
+      lu.forEach(u=>t.lvadd?set.add(u):set.delete(u));s.units=[...set];
+      try{await db.doc("students/"+id).update({units:s.units});msg(`${t.lvadd?"Assigned":"Unassigned"} ${lu.length} ${l} unit(s).`)}catch(x){msg("Save failed.")}rl()
+    }
+  };
+  v.onchange=async e=>{
+    const t=e.target,id=t.dataset&&t.dataset.un;if(!id)return;
+    const s=students.find(x=>x.id===id);if(!s)return;
+    const set=new Set(s.units||[]);t.checked?set.add(t.value):set.delete(t.value);s.units=[...set];
+    try{await db.doc("students/"+id).update({units:s.units})}catch(x){msg("Save failed.")}
+  };
+}
+
+/* STUDENT: quiz */
+function quizView(v){
+  if(!Q||Q.phase==="setup")return setupView(v);
+  if(Q.phase==="done")return doneView(v);
+  const w=Q.deck[Q.i];
+  v.innerHTML=`<div class="card"><div class="row" style="justify-content:space-between"><span class="mut">${esc(w.unit)}</span><span class="mut">${Q.i+1} / ${Q.deck.length}</span></div>
+  <div class="big">${esc(w.en)}</div><span class="tag">${esc(w.pos)}</span>
+  <div class="row" style="margin-top:14px"><input id="ans" lang="zh-Hant" placeholder="輸入繁體中文 (Traditional Chinese)" autocomplete="off" ${Q.res?"disabled":""} value="${esc(Q.res?Q.res.answer:"")}"><button class="pri" id="chk">${Q.res?"下一題":"檢查"}</button></div>
+  <div id="out"></div></div>
+  <button class="sm" id="quit">結束測驗</button>`;
+  if(Q.res)showRes(w);
+  const a=$("#ans");if(!Q.res)a.focus();
+  $("#chk").onclick=()=>Q.res?next():check(w);
+  a.onkeydown=e=>{if(e.key==="Enter"&&!e.isComposing)(Q.res?next():check(w))};
+  $("#quit").onclick=()=>{Q.phase="done";render()};
+}
+const selU=new Set();let qm="20";
+function setupView(v){
+  if(!words.length){v.innerHTML='<div class="card"><p class="mut">目前還沒有單字，請請老師新增。</p></div>';return}
+  const us=units();[...selU].forEach(u=>{if(!us.includes(u))selU.delete(u)});
+  v.innerHTML=`<div class="card"><h2 style="margin-top:0">開始測驗</h2><div class="mut">選擇單元</div>${byLevel(us).map(([l,g])=>`<div style="margin-top:8px"><b>${esc(l)}</b></div><div class="row">${g.map(u=>`<label><input type="checkbox" style="width:auto" data-u="${esc(u)}" ${selU.has(u)?"checked":""}> ${esc(u)} <span class="mut">(${words.filter(w=>w.unit===u).length})</span></label>`).join("")}</div>`).join("")}<div class="row" style="margin-top:8px"><button class="sm" id="sa">全選</button><button class="sm" id="sc">清除</button></div><div class="mut" style="margin-top:14px">題數</div><label style="display:block"><input type="radio" name="qm" value="20" style="width:auto" ${qm==="20"?"checked":""}> 隨機 20 個單字</label><label style="display:block"><input type="radio" name="qm" value="all" style="width:auto" ${qm==="all"?"checked":""}> 所選單元的全部單字</label><p id="qinfo" class="mut"></p><button class="pri" id="go">開始</button></div>`;
+  const pool=()=>words.filter(w=>selU.has(w.unit));
+  const info=()=>{const n=pool().length;$("#qinfo").textContent=n?`所選單元共 ${n} 個單字，本次測驗 ${qm==="20"?Math.min(20,n):n} 個。`:"請至少選擇一個單元。"};
+  info();
+  v.onchange=e=>{const t=e.target;if(t.dataset&&t.dataset.u!==undefined){t.checked?selU.add(t.dataset.u):selU.delete(t.dataset.u)}else if(t.name==="qm")qm=t.value;info()};
+  $("#sa").onclick=()=>{us.forEach(u=>selU.add(u));setupView(v)};
+  $("#sc").onclick=()=>{selU.clear();setupView(v)};
+  $("#go").onclick=()=>{let l=pool();if(!l.length){info();return}if(qm==="20")l=[...l].sort(()=>Math.random()-.5).slice(0,20);start(l)};
+}
+function setupViewOld(v){
+  const us=units();
+  v.innerHTML=`<div class="card"><h2 style="margin-top:0">Start a quiz</h2>
+  ${words.length?`<label class="mut">Unit</label><select id="un"><option value="*">All units (${words.length} words)</option>${byLevel(us).map(([l,g])=>`<optgroup label="${esc(l)}">${g.map(u=>`<option value="${esc(u)}">${esc(u)}</option>`).join("")}</optgroup>`).join("")}</select>
+  <div class="row" style="margin-top:12px"><button class="pri" id="go">Start</button></div>`:`<p class="mut">No vocabulary yet. Ask your teacher to add some.</p>`}</div>`;
+  if(words.length)$("#go").onclick=()=>{const u=$("#un").value;start(words.filter(w=>u==="*"||w.unit===u))};
+}
+function start(list){
+  if(!list.length)return;
+  Q={phase:"quiz",deck:[...list].sort(()=>Math.random()-.5),i:0,score:0,res:null,sid:String(Date.now())};render();
+}
+async function check(w){
+  const val=$("#ans").value;if(!norm(val))return;
+  const ok=w.zh.some(z=>norm(z)===norm(val));
+  Q.res={answer:val,ok,ref:null,disputed:false};
+  if(ok)Q.score++;
+  render();
+  try{const ref=await db.collection("attempts").add({wordId:w.id,unit:w.unit,en:w.en,pos:w.pos,zh:w.zh,answer:val.trim(),correct:ok,ts:Date.now(),dispute:"",sid:Q.sid,studentId:meId});Q.res.ref=ref;if(Q&&Q.res.disputeWanted)dispute()}catch(e){$("#out")&&($("#out").innerHTML+='<p class="no">無法儲存此次作答。</p>')}
+}
+function showRes(w){
+  const r=Q.res;
+  $("#out").innerHTML=`<div class="res ${r.ok?"ok":"no"}"><b>${r.ok?"✓ 正確":"✗ 不正確"}</b>${r.ok?"":`<div class="mut" style="color:inherit">你的答案：${esc(r.answer)}</div>`}
+  <div class="zh" style="color:var(--fg)">${r.ok?"":"正確答案："}${w.zh.map(esc).join(" / ")}</div></div>
+  ${r.ok?"":`<div style="margin-top:10px">${r.disputed?'<span class="mut">⏳ 已送交老師審核。</span>':'<button id="dsp" class="sm">我的答案應該是正確的 — 提出申訴</button>'}</div>`}`;
+  const d=$("#dsp");if(d)d.onclick=dispute;
+}
+async function dispute(){
+  const r=Q.res;if(!r)return;
+  if(!r.ref){r.disputeWanted=true;r.disputed=true;showRes(Q.deck[Q.i]);return}
+  try{await r.ref.update({dispute:"pending"});r.disputed=true;showRes(Q.deck[Q.i])}catch(e){note("無法送出申訴。")}
+}
+function next(){Q.i++;Q.res=null;if(Q.i>=Q.deck.length)Q.phase="done";render()}
+function doneView(v){
+  const n=Q.deck.length,s=Q.score;
+  v.innerHTML=`<div class="card"><h2 style="margin-top:0">測驗完成</h2><div class="big">${s} / ${Q.i>=n?n:Q.i} <span class="mut">(${pct(s,Q.i>=n?n:Q.i)}%)</span></div>
+  <div class="row" style="margin-top:12px"><button class="pri" id="again">重新測驗</button><button id="rv">錯題複習</button></div></div>`;
+  $("#again").onclick=()=>{Q=null;render()};$("#rv").onclick=()=>{Q=null;tab="rev";render()};
+}
+
+/* STUDENT: history */
+function unitStats(){
+  return units().map(u=>{const a=attempts.filter(x=>x.unit===u);const c=a.filter(x=>x.correct).length;return{u,n:a.length,c,words:words.filter(w=>w.unit===u).length}});
+}
+function histView(v){
+  v.onclick=async e=>{const t=e.target.dataset||{};
+    if(t.disp){try{await db.doc("attempts/"+t.disp).update({dispute:"pending"})}catch(x){note("無法送出申訴。")}}
+    else if(t.dels){delSS=t.dels;render()}
+    else if(t.snod){delSS=null;render()}
+    else if(t.syess){const s=sessions().find(x=>x.key===t.syess);try{if(s)for(const a of s.items)await db.doc("attempts/"+a.id).delete();delSS=null;openS.delete(t.syess)}catch(x){note("刪除失敗。")}render()}
+  };
+  const n=attempts.length,c=attempts.filter(a=>a.correct).length;
+  v.innerHTML=`<div class="card stats"><div class="stat"><b>${n}</b><span class="mut">作答數</span></div><div class="stat"><b>${pct(c,n)}%</b><span class="mut">答對率</span></div><div class="stat"><b>${n-c}</b><span class="mut">答錯</span></div></div>
+  <h2>各單元表現</h2><div class="card">${unitBars()}</div>
+  <h2>過去作答</h2>${n?sessions().map(sessHtml).join(""):'<p class="mut">尚無作答紀錄。</p>'}`;
+}
+const openS=new Set();
+function toggleSess(k,o){o?openS.add(k):openS.delete(k)}
+function sessions(){
+  const asc=[...attempts].sort((a,b)=>a.ts-b.ts),map=new Map();let last=null;
+  asc.forEach(a=>{
+    let k;
+    if(a.sid)k=a.sid;
+    else{if(!last||a.ts-last.ts>1800000)last={k:"L"+a.ts};last.ts=a.ts;k=last.k}
+    if(!map.has(k))map.set(k,{key:k,items:[]});
+    map.get(k).items.push(a);
+  });
+  return [...map.values()].sort((a,b)=>b.items[0].ts-a.items[0].ts);
+}
+function sessHtml(s){
+  const n=s.items.length,c=s.items.filter(a=>a.correct).length,d=new Date(s.items[0].ts);
+  const t=x=>new Date(x).toLocaleTimeString("zh-TW",{hour:"2-digit",minute:"2-digit"});
+  return `<details class="card" ${openS.has(s.key)?"open":""} ontoggle="toggleSess('${s.key}',this.open)"><summary style="cursor:pointer"><b>${d.toLocaleDateString("zh-TW")} ${t(d)}</b> <span class="tag">${[...new Set(s.items.map(a=>a.unit))].map(esc).join(", ")}</span> <span class="mut">· 答對 ${c}/${n} (${pct(c,n)}%)</span></summary><div style="margin-top:8px">${s.items.map(a=>`<div class="li"><div><b class="${a.correct?"ok":"no"}">${a.correct?"✓":"✗"}</b> ${esc(a.en)} <span class="tag">${esc(a.pos)}</span><div class="mut">${esc(a.answer)}${a.correct?"":" → "+a.zh.map(esc).join(" / ")}</div></div><div class="mut" style="text-align:right">${t(a.ts)}${dispTag(a)}</div></div>`).join("")}</div><div class="row" style="justify-content:flex-end;margin-top:8px">${delSS===s.key?`<button class="sm" data-snod="1">取消</button><button class="sm bad" data-syess="${s.key}">確認刪除</button>`:`<button class="sm bad" data-dels="${s.key}">刪除此次作答紀錄</button>`}</div></details>`;
+}
+const dispTag=a=>!a.correct&&!a.dispute?`<br><button class="sm" data-disp="${a.id}">申訴</button>`:a.dispute==="pending"?"<br>⏳ 申訴審核中":a.dispute==="accepted"?"<br>✓ 申訴已接受":a.dispute==="rejected"?"<br>申訴未通過":"";
+function unitBars(){
+  const s=unitStats().filter(x=>x.n);
+  return s.length?s.map(x=>`<div class="li"><span style="min-width:90px">${esc(ul(x.u))}</span><div class="bar"><i style="width:${pct(x.c,x.n)}%"></i></div><span class="mut" style="min-width:90px;text-align:right">${pct(x.c,x.n)}% (${x.c}/${x.n})</span></div>`).join(""):'<p class="mut">尚無資料。</p>';
+}
+
+/* STUDENT: review mistakes */
+function mistakeRows(){
+  return words.map(w=>({w,wr:wrongBy(w.id),tot:attempts.filter(a=>a.wordId===w.id).length})).filter(x=>x.wr.length).sort((a,b)=>b.wr.length-a.wr.length);
+}
+function revView(v){
+  const m=mistakeRows();
+  v.innerHTML=`<h2 style="margin-top:0">需複習的單字 (${m.length})</h2>`+(m.length?`<button class="pri" id="pr" style="margin-bottom:12px">練習這 ${m.length} 個單字</button>`:"")+
+  `<div class="card">${m.length?m.map(x=>`<div class="li"><div><b>${esc(x.w.en)}</b> <span class="tag">${esc(x.w.pos)}</span> <span class="mut">${esc(x.w.unit)}</span><div class="zh">${x.w.zh.map(esc).join(" / ")}</div></div><div class="mut" style="text-align:right">答錯 ${x.wr.length} 次／共 ${x.tot} 次</div></div>`).join(""):'<p class="mut">沒有需要複習的單字。🎉</p>'}</div>`;
+  const p=$("#pr");if(p)p.onclick=()=>{mode="S";tab="quiz";start(m.map(x=>x.w))};
+}
+
+/* TEACHER: add words */
+function parseLines(txt){
+  const out=[],bad=[];
+  txt.split("\n").map(l=>l.trim()).filter(Boolean).forEach(l=>{
+    const p=l.split(/[|｜\t]/).map(s=>s.trim());
+    const zh=(p[2]||"").split(/[\/;；、]/).map(s=>s.trim()).filter(Boolean);
+    if(p.length<3||!p[0]||!p[1]||!zh.length)bad.push(l);else out.push({en:p[0],pos:p[1],zh});
+  });
+  return{out,bad};
+}
+function wordList(){
+  const us=units();
+  return us.length?byLevel(us).map(([l,g])=>`<details ${closedL.has("w:"+l)?"":"open"} ontoggle="toggleLv('w:${l}',this.open)"><summary class="lvh">${esc(l)} <span class="mut">(${g.length} unit${g.length>1?"s":""})</span></summary>${g.map(u=>`<div class="card"><b>${esc(u)}</b> <span class="mut">(${words.filter(w=>w.unit===u).length} words)</span>${lvSel(u,lvl(u))}<span style="float:right">${delU===u?`<button class="sm" data-nodelu="1">Cancel</button> <button class="sm bad" data-yesdelu="${esc(u)}">Confirm delete unit</button>`:`<button class="sm bad" data-delu="${esc(u)}">Delete unit</button>`}</span>${words.filter(w=>w.unit===u).sort((a,b)=>a.en.localeCompare(b.en)).map(w=>`${editId===w.id?`<div class="li" style="flex-wrap:wrap"><div class="row" style="flex:1"><input id="ee" value="${esc(w.en)}" aria-label="English"><input id="ep" value="${esc(w.pos)}" style="max-width:80px" aria-label="Part of speech"><input id="ez" lang="zh-Hant" value="${esc(w.zh.join(" / "))}" aria-label="Mandarin"></div><div class="row"><button class="sm pri" data-save="${w.id}">Save</button><button class="sm" data-cancel="1">Cancel</button></div></div>`:`<div class="li"><div>${esc(w.en)} <span class="tag">${esc(w.pos)}</span> <span class="zh">${w.zh.map(esc).join(" / ")}</span></div><div class="row" style="flex-wrap:nowrap;flex-shrink:0;margin-left:auto"><button class="sm" data-edit="${w.id}">Edit</button>${delId===w.id?`<button class="sm" data-nodel="1">Cancel</button><button class="sm bad" data-yesdel="${w.id}">Confirm delete</button>`:`<button class="sm bad" data-del="${w.id}">Delete</button>`}</div></div>`}`).join("")}</div>`).join("")}</details>`).join(""):'<p class="mut">No vocabulary yet.</p>';
+}
+function addView(v){
+  v.innerHTML=`<div class="card"><h2 style="margin-top:0">Add vocabulary</h2>
+  <label class="mut">Unit</label><input id="unit" placeholder="e.g. Unit 3" list="ul"><datalist id="ul">${units().map(u=>`<option value="${esc(u)}">`).join("")}</datalist><label class="mut" style="display:block;margin-top:10px">Difficulty (optional)</label><select id="ulv"><option value="">None</option>${LV.map(l=>`<option>${l}</option>`).join("")}</select>
+  <label class="mut" style="display:block;margin-top:10px">One word per line: English | part of speech | Mandarin (separate multiple translations with /)</label>
+  <textarea id="txt" placeholder="apple | n. | 蘋果&#10;run | v. | 跑 / 跑步&#10;quick | adj. | 快的 / 迅速的"></textarea>
+  <div class="row" style="margin-top:10px"><button class="pri" id="sv">Save words</button><span id="msg" class="mut"></span></div></div>
+  <h2>Existing vocabulary</h2><div id="wl">${wordList()}</div>`;
+  v.onchange=e=>{const u=e.target.dataset&&e.target.dataset.lvl;if(u!==undefined)setLevel(u,e.target.value)};
+  $("#sv").onclick=async()=>{
+    const unit=$("#unit").value.trim(),{out,bad}=parseLines($("#txt").value),m=$("#msg");
+    if(!unit){m.textContent="Enter a unit name.";return}
+    if(!out.length){m.textContent="No valid lines found.";return}
+    try{
+      for(const w of out)await db.collection("words").add({unit,...w,ts:Date.now()});
+      const lv=$("#ulv").value;if(lv)await setLevel(unit,lv);
+      $("#txt").value="";m.textContent=`Saved ${out.length} word${out.length>1?"s":""}.`+(bad.length?` Skipped ${bad.length} invalid line(s).`:"");
+    }catch(e){m.textContent="Save failed."}
+  };
+  v.onclick=async e=>{
+    const t=e.target.dataset||{},wl=()=>{const el=$("#wl");if(el)el.innerHTML=wordList()};
+    if(t.edit){editId=t.edit;wl()}
+    else if(t.cancel){editId=null;wl()}
+    else if(t.save){
+      const en=$("#ee").value.trim(),pos=$("#ep").value.trim(),zh=$("#ez").value.split(/[\/;；、]/).map(s=>s.trim()).filter(Boolean);
+      if(!en||!pos||!zh.length){note("English, part of speech and at least one translation are required.");return}
+      try{await db.doc("words/"+t.save).update({en,pos,zh});editId=null;wl()}catch(x){note("Save failed.")}
+    }
+    else if(t.del){delId=t.del;wl()}
+    else if(t.nodel){delId=null;wl()}
+    else if(t.yesdel){try{await db.doc("words/"+t.yesdel).delete();delId=null}catch(x){note("Delete failed.")}wl()}
+    else if(t.delu){delU=t.delu;wl()}
+    else if(t.nodelu){delU=null;wl()}
+    else if(t.yesdelu){const u=t.yesdelu;try{for(const w of rawWords.filter(x=>x.unit===u))await db.doc("words/"+w.id).delete();await setLevel(u,"");for(const s of students)if((s.units||[]).includes(u)){s.units=s.units.filter(x=>x!==u);await db.doc("students/"+s.id).update({units:s.units})}delU=null;note("Deleted "+u+".")}catch(x){note("Delete failed.")}wl()}
+  };
+}
+
+/* TEACHER: analysis */
+function anaView(v){
+  const s=unitStats(),n=attempts.length,c=attempts.filter(a=>a.correct).length;
+  const hard=words.map(w=>{const a=attempts.filter(x=>x.wordId===w.id);return{w,n:a.length,c:a.filter(x=>x.correct).length}}).filter(x=>x.n>=2).sort((a,b)=>a.c/a.n-b.c/b.n).slice(0,8);
+  v.innerHTML=`<div class="card stats"><div class="stat"><b>${n}</b><span class="mut">Answers</span></div><div class="stat"><b>${pct(c,n)}%</b><span class="mut">Overall correct</span></div><div class="stat"><b>${words.length}</b><span class="mut">Words</span></div></div>
+  <h2>Correct rate by unit</h2><div class="card sc">${s.length?`<table style="width:100%;border-collapse:collapse"><tr class="mut" style="text-align:left"><th>Unit</th><th>Words</th><th>Answers</th><th>Rate</th></tr>${s.map(x=>`<tr><td style="padding:6px 0">${esc(ul(x.u))}</td><td>${x.words}</td><td>${x.n}</td><td><div class="row"><div class="bar"><i style="width:${pct(x.c,x.n)}%"></i></div>${x.n?pct(x.c,x.n)+"%":"–"}</div></td></tr>`).join("")}</table>`:'<p class="mut">No data yet.</p>'}</div>
+  <h2>Hardest words (2+ attempts)</h2><div class="card">${hard.length?hard.map(x=>`<div class="li"><span>${esc(x.w.en)} <span class="tag">${esc(x.w.pos)}</span> <span class="mut">${esc(x.w.unit)}</span></span><span class="mut">${pct(x.c,x.n)}% (${x.c}/${x.n})</span></div>`).join(""):'<p class="mut">Not enough data yet.</p>'}</div>`;
+}
+
+/* TEACHER: mistake database */
+function misView(v){
+  const fu=v._fu||"*";
+  const m=mistakeRows().filter(x=>fu==="*"||x.w.unit===fu);
+  v.innerHTML=`<div class="row" style="margin-bottom:10px"><select id="fu" style="max-width:240px"><option value="*">All units</option>${units().map(u=>`<option ${u===fu?"selected":""}>${esc(u)}</option>`).join("")}</select><span class="mut">${m.length} words</span></div>
+  <div class="card">${m.length?m.map(x=>`<div class="li"><div><b>${esc(x.w.en)}</b> <span class="tag">${esc(x.w.pos)}</span> <span class="mut">${esc(x.w.unit)}</span><div class="zh">${x.w.zh.map(esc).join(" / ")}</div><div class="mut">Wrong answers: ${[...new Set(x.wr.map(a=>a.answer))].map(esc).join("、")}</div></div><div class="mut" style="text-align:right">${x.wr.length}× wrong<br>of ${x.tot}</div></div>`).join(""):'<p class="mut">No mistakes recorded.</p>'}</div>`;
+  $("#fu").onchange=e=>{v._fu=e.target.value;misView(v)};
+}
+
+/* TEACHER: disputes */
+function disView(v){
+  const p=attempts.filter(a=>a.dispute==="pending"),d=attempts.filter(a=>a.dispute==="accepted"||a.dispute==="rejected").slice(0,15);
+  v.innerHTML=`<h2 style="margin-top:0">Pending (${p.length})</h2><div class="card">${p.length?p.map(a=>`<div class="li"><div><b>${esc(a.en)}</b> <span class="tag">${esc(a.pos)}</span><div class="mut">${esc(sn(a.studentId))}: <span class="zh" style="color:var(--fg)">${esc(a.answer)}</span></div><div class="mut">Accepted: ${a.zh.map(esc).join(" / ")}</div></div><div class="row"><button class="sm pri" data-acc="${a.id}">Accept</button><button class="sm" data-rej="${a.id}">Reject</button></div></div>`).join(""):'<p class="mut">No pending disputes.</p>'}</div>
+  <p class="mut">Accepting marks the answer correct and adds it as an accepted translation for that word.</p>
+  ${d.length?`<h2>Resolved</h2><div class="card">${d.map(a=>`<div class="li"><span>${esc(a.en)} → ${esc(a.answer)}</span><span class="mut">${a.dispute}</span></div>`).join("")}</div>`:""}`;
+  v.onclick=async e=>{
+    const t=e.target.dataset||{};
+    try{
+      if(t.rej)await db.doc("attempts/"+t.rej).update({dispute:"rejected"});
+      if(t.acc){
+        const a=attempts.find(x=>x.id===t.acc),w=words.find(x=>x.id===a.wordId);
+        if(w&&!w.zh.some(z=>norm(z)===norm(a.answer)))await db.doc("words/"+w.id).update({zh:[...w.zh,a.answer]});
+        await db.doc("attempts/"+a.id).update({dispute:"accepted",correct:true});
+      }
+    }catch(x){note("Update failed.")}
+  };
+}
+
+render();init();
+</script>
+</body>
+</html>
